@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hand Gesture Particle System</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; }
+        canvas { display: block; }
+        #info {
+            position: absolute; top: 10px; left: 10px; color: white;
+            font-family: sans-serif; pointer-events: none; text-shadow: 1px 1px 2px black;
+        }
+    </style>
+</head>
+<body>
+    <div id="info">
+        Move hand to position particles.<br>
+        <b> Thumb :</b> Create Heart<br>
+        <b>Palm Open:</b> Create Saturn / Ring<br>
+        <b>Index:</b> Explosion / Fireworks
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        // --- Configuration ---
+        const PARTICLE_COUNT = 5000;
+        let scene, camera, renderer, particles, positions, colors;
+        let targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+        let currentMode = 'sphere';
+
+        // --- Initialize Three.js ---
+        function initThree() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 15;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const geometry = new THREE.BufferGeometry();
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            colors = new Float32Array(PARTICLE_COUNT * 3);
+
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                positions[i] = (Math.random() - 0.5) * 20;
+                colors[i] = Math.random();
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.08,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                transparent: true
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+        }
+
+        // --- Shape Math ---
+        function createHeart() {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const t = Math.random() * Math.PI * 2;
+                const x = 16 * Math.pow(Math.sin(t), 3) * 0.3;
+                const y = (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)) * 0.3;
+                targetPositions[i * 3] = x;
+                targetPositions[i * 3 + 1] = y;
+                targetPositions[i * 3 + 2] = (Math.random() - 0.5) * 2;
+            }
+        }
+
+        function createSaturn() {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                if (i < PARTICLE_COUNT * 0.6) { // Sphere
+                    const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.6));
+                    const theta = Math.sqrt(PARTICLE_COUNT * 0.6 * Math.PI) * phi;
+                    targetPositions[i * 3] = 3 * Math.cos(theta) * Math.sin(phi);
+                    targetPositions[i * 3 + 1] = 3 * Math.sin(theta) * Math.sin(phi);
+                    targetPositions[i * 3 + 2] = 3 * Math.cos(phi);
+                } else { // Ring
+                    const angle = Math.random() * Math.PI * 2;
+                    const radius = 5 + Math.random() * 2;
+                    targetPositions[i * 3] = radius * Math.cos(angle);
+                    targetPositions[i * 3 + 1] = (Math.random() - 0.5);
+                    targetPositions[i * 3 + 2] = radius * Math.sin(angle);
+                }
+            }
+        }
+
+        // --- MediaPipe Hand Tracking ---
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const hand = results.multiHandLandmarks[0];
+                
+                // Map hand position to 3D space
+                const x = (hand[9].x - 0.5) * -30;
+                const y = (hand[9].y - 0.5) * -20;
+                particles.position.lerp(new THREE.Vector3(x, y, 0), 0.1);
+
+                // Gesture Detection
+                const thumbTip = hand[4];
+                const indexTip = hand[8];
+                const distance = Math.sqrt(Math.pow(thumbTip.x - indexTip.x, 2) + Math.pow(thumbTip.y - indexTip.y, 2));
+
+                // Change Shape Based on Gesture
+                if (distance < 0.05) {
+                    createHeart(); // Pinch
+                } else if (hand[12].y < hand[9].y) {
+                    createSaturn(); // Open Palm
+                }
+            }
+        });
+
+        // --- Animation Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const posAttr = particles.geometry.attributes.position;
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                // Lerp current position to target position
+                posAttr.array[i] += (targetPositions[i] - posAttr.array[i]) * 0.1;
+            }
+            posAttr.needsUpdate = true;
+            
+            particles.rotation.y += 0.01;
+            renderer.render(scene, camera);
+        }
+
+        // --- Start Camera ---
+        const videoElement = document.createElement('video');
+        const cameraDevice = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({ image: videoElement });
+            },
+            width: 640,
+            height: 480
+        });
+
+        initThree();
+        createSaturn(); // Initial shape
+        cameraDevice.start();
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
